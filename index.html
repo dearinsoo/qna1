@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>교과목 Q&A 게시판</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="header__inner">
+        <div class="header__brand">
+          <span class="header__icon" aria-hidden="true">📚</span>
+          <div>
+            <h1 class="header__title">교과목 Q&A</h1>
+            <p class="header__subtitle">궁금한 교과목을 질문하고 서로 답변해 보세요</p>
+          </div>
+        </div>
+        <button type="button" class="btn btn--primary" id="newQuestionBtn">질문 올리기</button>
+      </div>
+    </header>
+
+    <main class="main">
+      <!-- 질문 목록 화면 -->
+      <section class="view view--active" id="listView" aria-label="질문 목록">
+        <div class="toolbar">
+          <div class="toolbar__search">
+            <input
+              type="search"
+              id="searchInput"
+              class="input"
+              placeholder="제목, 내용, 작성자 검색..."
+              autocomplete="off"
+            >
+          </div>
+          <div class="toolbar__filters">
+            <select id="subjectFilter" class="select" aria-label="교과목 필터">
+              <option value="">전체 교과목</option>
+            </select>
+            <select id="sortSelect" class="select" aria-label="정렬">
+              <option value="newest">최신순</option>
+              <option value="oldest">오래된순</option>
+              <option value="mostAnswers">답변 많은순</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="stats" id="statsBar" aria-live="polite"></div>
+
+        <ul class="question-list" id="questionList" role="list"></ul>
+
+        <div class="empty-state" id="emptyState" hidden>
+          <div class="empty-state__icon" aria-hidden="true">💡</div>
+          <h2 class="empty-state__title">아직 질문이 없어요</h2>
+          <p class="empty-state__text">첫 번째 질문을 올려보세요!</p>
+          <button type="button" class="btn btn--primary" id="emptyNewBtn">질문 올리기</button>
+        </div>
+      </section>
+
+      <!-- 질문 상세 화면 -->
+      <section class="view" id="detailView" aria-label="질문 상세" hidden>
+        <button type="button" class="back-btn" id="backBtn">← 목록으로</button>
+
+        <article class="question-detail" id="questionDetail"></article>
+
+        <section class="answers-section" aria-label="답변 목록">
+          <h2 class="answers-section__title">
+            답변 <span id="answerCount">0</span>개
+          </h2>
+          <ul class="answer-list" id="answerList" role="list"></ul>
+          <p class="no-answers" id="noAnswers" hidden>아직 답변이 없습니다. 첫 답변을 남겨보세요!</p>
+        </section>
+
+        <form class="answer-form" id="answerForm">
+          <h3 class="answer-form__title">답변 작성</h3>
+          <div class="form-row">
+            <label class="label" for="answerAuthor">닉네임</label>
+            <input type="text" id="answerAuthor" class="input" placeholder="닉네임" maxlength="20" required>
+          </div>
+          <div class="form-row">
+            <label class="label" for="answerContent">답변 내용</label>
+            <textarea id="answerContent" class="textarea" rows="5" placeholder="도움이 되는 답변을 작성해 주세요" required></textarea>
+          </div>
+          <button type="submit" class="btn btn--primary">답변 등록</button>
+        </form>
+      </section>
+
+      <!-- 질문 작성 화면 -->
+      <section class="view" id="writeView" aria-label="질문 작성" hidden>
+        <button type="button" class="back-btn" id="writeBackBtn">← 목록으로</button>
+
+        <form class="write-form" id="questionForm">
+          <h2 class="write-form__title">새 질문 올리기</h2>
+
+          <div class="form-row">
+            <label class="label" for="questionSubject">교과목</label>
+            <select id="questionSubject" class="select" required></select>
+          </div>
+
+          <div class="form-row">
+            <label class="label" for="questionAuthor">닉네임</label>
+            <input type="text" id="questionAuthor" class="input" placeholder="닉네임" maxlength="20" required>
+          </div>
+
+          <div class="form-row">
+            <label class="label" for="questionTitle">제목</label>
+            <input type="text" id="questionTitle" class="input" placeholder="질문 제목을 입력하세요" maxlength="100" required>
+          </div>
+
+          <div class="form-row">
+            <label class="label" for="questionContent">질문 내용</label>
+            <textarea id="questionContent" class="textarea" rows="8" placeholder="궁금한 내용을 자세히 적어주세요" required></textarea>
+          </div>
+
+          <div class="form-actions">
+            <button type="button" class="btn btn--ghost" id="cancelWriteBtn">취소</button>
+            <button type="submit" class="btn btn--primary">질문 등록</button>
+          </div>
+        </form>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <p>데이터는 브라우저에 저장됩니다. 새로고침해도 유지됩니다.</p>
+    </footer>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="script.js"></script>
+</body>
+</html>
