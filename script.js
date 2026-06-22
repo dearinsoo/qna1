@@ -20,6 +20,7 @@ try {
 
 /* ===== Constants (Firestore 규칙과 동일한 값) ===== */
 const NICKNAME_KEY = 'qna_nickname';
+const OLD_STORAGE_KEY = 'qna_board_data';
 const QUESTIONS_COLLECTION = 'questions';
 
 const LIMITS = {
@@ -76,7 +77,7 @@ const toast = document.getElementById('toast');
 const firebaseStatus = document.getElementById('firebaseStatus');
 
 /* ===== Init ===== */
-function init() {
+async function init() {
   if (typeof firebase === 'undefined' || !db) {
     showLoading(false);
     setFirebaseStatus('Firebase 연결 실패', false);
@@ -88,7 +89,16 @@ function init() {
   restoreNickname();
   bindEvents();
   bindCharCounters();
-  subscribeToQuestions();
+
+  try {
+    await migrateLocalStorageToFirestore();
+    subscribeToQuestions();
+  } catch (error) {
+    console.error('초기화 실패:', error);
+    showLoading(false);
+    setFirebaseStatus('✗ 클라우드 연결 실패', false);
+    showErrorBanner(getFirebaseErrorMessage(error));
+  }
 }
 
 function setFirebaseStatus(message, isOk) {
@@ -193,13 +203,62 @@ function setupCharCounter(inputId, hintId, max) {
   update();
 }
 
+/* ===== 이전 localStorage 데이터 → Firestore 이전 ===== */
+async function migrateLocalStorageToFirestore() {
+  const raw = localStorage.getItem(OLD_STORAGE_KEY);
+  if (!raw) return;
+
+  let oldQuestions;
+  try {
+    oldQuestions = JSON.parse(raw);
+  } catch {
+    localStorage.removeItem(OLD_STORAGE_KEY);
+    return;
+  }
+
+  if (!Array.isArray(oldQuestions) || oldQuestions.length === 0) {
+    localStorage.removeItem(OLD_STORAGE_KEY);
+    return;
+  }
+
+  showToast(`이전 질문 ${oldQuestions.length}개를 클라우드로 옮기는 중...`);
+
+  for (const q of oldQuestions) {
+    const docRef = await db.collection(QUESTIONS_COLLECTION).add({
+      subject: SUBJECTS.includes(q.subject) ? q.subject : '기타',
+      author: (q.author || '익명').slice(0, LIMITS.author),
+      title: (q.title || '제목 없음').slice(0, LIMITS.title),
+      content: (q.content || '').slice(0, LIMITS.content),
+      createdAt: typeof q.createdAt === 'number' ? q.createdAt : Date.now(),
+      answerCount: Array.isArray(q.answers) ? q.answers.length : 0
+    });
+
+    if (Array.isArray(q.answers)) {
+      for (const a of q.answers) {
+        await docRef.collection('answers').add({
+          author: (a.author || '익명').slice(0, LIMITS.author),
+          content: (a.content || '').slice(0, LIMITS.content),
+          createdAt: typeof a.createdAt === 'number' ? a.createdAt : Date.now()
+        });
+      }
+    }
+  }
+
+  localStorage.removeItem(OLD_STORAGE_KEY);
+  showToast('이전 질문이 클라우드에 저장되었습니다! 이제 모든 기기에서 볼 수 있어요.');
+}
+
 /* ===== Firebase: Real-time Listeners ===== */
 function subscribeToQuestions() {
   showLoading(true);
   hideErrorBanner();
 
+  if (questionsUnsubscribe) {
+    questionsUnsubscribe();
+    questionsUnsubscribe = null;
+  }
+
   questionsUnsubscribe = db.collection(QUESTIONS_COLLECTION)
-    .orderBy('createdAt', 'desc')
     .onSnapshot(
       snapshot => {
         questions = snapshot.docs.map(doc => ({
@@ -209,7 +268,10 @@ function subscribeToQuestions() {
         }));
         showLoading(false);
         hideErrorBanner();
-        setFirebaseStatus('✓ Firebase Firestore 연결됨', true);
+        setFirebaseStatus(
+          `✓ 클라우드 연결됨 · 질문 ${questions.length}개 (모든 기기 실시간 공유)`,
+          true
+        );
         renderList();
 
         if (currentQuestionId && detailView.classList.contains('view--active')) {
@@ -220,7 +282,7 @@ function subscribeToQuestions() {
       error => {
         console.error('질문 목록 로드 실패:', error);
         showLoading(false);
-        setFirebaseStatus('✗ Firebase 연결 실패', false);
+        setFirebaseStatus('✗ 클라우드 연결 실패', false);
         showErrorBanner(getFirebaseErrorMessage(error));
         showToast(getFirebaseErrorMessage(error));
       }
@@ -236,13 +298,11 @@ function subscribeToAnswers(questionId) {
   answersUnsubscribe = db.collection(QUESTIONS_COLLECTION)
     .doc(questionId)
     .collection('answers')
-    .orderBy('createdAt', 'asc')
     .onSnapshot(
       snapshot => {
-        currentAnswers = snapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
-        }));
+        currentAnswers = snapshot.docs
+          .map(doc => ({ id: doc.id, ...doc.data() }))
+          .sort((a, b) => toMillis(a.createdAt) - toMillis(b.createdAt));
         renderAnswers();
       },
       error => {
@@ -457,7 +517,7 @@ async function addQuestion(data) {
     });
 
     saveNickname(data.author);
-    showToast('질문이 등록되었습니다!');
+    showToast('클라우드에 질문이 저장되었습니다! 다른 기기에서도 보입니다.');
     showDetail(docRef.id);
   } catch (error) {
     console.error('질문 등록 실패:', error);
@@ -538,11 +598,13 @@ function toMillis(value) {
 function getFirebaseErrorMessage(error) {
   switch (error.code) {
     case 'permission-denied':
-      return 'Firestore 권한이 없습니다. Firebase 콘솔 → Firestore → 규칙 탭에서 firestore.rules 내용을 게시했는지 확인하세요.';
+      return 'Firestore 권한 오류입니다. Firebase 콘솔(gna2-b327c) → Firestore Database → 규칙 탭에서 allow read, write: if true; 규칙을 게시하세요.';
     case 'unavailable':
       return 'Firebase 서버에 연결할 수 없습니다. 인터넷 연결을 확인하세요.';
     case 'failed-precondition':
-      return 'Firestore 인덱스가 필요합니다. 브라우저 콘솔(F12)의 링크를 클릭해 인덱스를 생성하세요.';
+      return 'Firestore 설정을 확인하세요. Firebase 콘솔에서 Firestore Database가 생성되어 있는지 확인하세요.';
+    case 'not-found':
+      return 'Firestore Database가 없습니다. Firebase 콘솔에서 Firestore를 먼저 만들어 주세요.';
     default:
       return error.message || '알 수 없는 오류가 발생했습니다.';
   }
