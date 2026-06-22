@@ -7,8 +7,10 @@
   <title>교과목 Q&A 게시판</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=5">
+  <link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
   <div class="app">
@@ -29,7 +31,7 @@
       <div class="error-banner" id="errorBanner" role="alert" hidden>
         <p class="error-banner__text" id="errorBannerText"></p>
         <div class="error-banner__actions">
-          <button type="button" class="btn btn--primary btn--sm" id="retryBtn">다시 시도</button>
+          <button type="button" class="btn btn--primary btn--sm" id="retryBtn" onclick="if(window.reloadQnaApp)window.reloadQnaApp();else location.reload();">다시 시도</button>
           <button type="button" class="error-banner__close" id="errorBannerClose" aria-label="오류 메시지 닫기">✕</button>
         </div>
       </div>
@@ -141,8 +143,8 @@
         <a href="https://dearinsoo.github.io/qna1/" class="footer__link" id="shareLink">dearinsoo.github.io/qna1</a>
         <button type="button" class="btn-copy" id="copyLinkBtn" title="주소 복사">복사</button>
       </p>
-      <p id="firebaseStatus">Firebase Firestore 연결 중...</p>
-      <p class="footer__sub">어떤 컴퓨터·휴대폰에서도 같은 질문과 답변을 볼 수 있습니다.</p>
+      <p id="firebaseStatus">Firebase (gna2-b327c) 연결 중...</p>
+      <p class="footer__sub">Firestore에 저장 · 모든 기기에서 같은 질문·답변을 볼 수 있습니다.</p>
     </footer>
   </div>
 
@@ -153,9 +155,82 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <!-- Firebase SDK (Compat 버전 — 빌드 도구 없이 사용) -->
-  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
-  <script src="script.js?v=5"></script>
+  <!-- Firebase SDK 순차 로드 (실패 시 대체 CDN 사용) 후 앱 시작 -->
+  <script>
+    (function () {
+      var VERSION = '10.12.2';
+      var APP_VER = '7';
+      var CDN_SETS = [
+        [
+          'https://www.gstatic.com/firebasejs/' + VERSION + '/firebase-app-compat.js',
+          'https://www.gstatic.com/firebasejs/' + VERSION + '/firebase-firestore-compat.js'
+        ],
+        [
+          'https://cdn.jsdelivr.net/npm/firebase@' + VERSION + '/firebase-app-compat.js',
+          'https://cdn.jsdelivr.net/npm/firebase@' + VERSION + '/firebase-firestore-compat.js'
+        ]
+      ];
+
+      function loadScript(src) {
+        return new Promise(function (resolve, reject) {
+          var s = document.createElement('script');
+          s.src = src;
+          s.async = false;
+          s.onload = function () { resolve(); };
+          s.onerror = function () { reject(new Error('load failed: ' + src)); };
+          document.body.appendChild(s);
+        });
+      }
+
+      function showSdkError() {
+        var banner = document.getElementById('errorBanner');
+        var text = document.getElementById('errorBannerText');
+        var status = document.getElementById('firebaseStatus');
+        var loading = document.getElementById('loading');
+        var msg = 'Firebase 라이브러리를 불러오지 못했습니다. ' +
+          '광고 차단 프로그램을 끄거나, 다른 브라우저(Chrome)로 시도한 뒤 [다시 시도]를 눌러주세요.';
+        if (text) text.textContent = msg;
+        if (banner) banner.hidden = false;
+        if (status) {
+          status.textContent = '✗ Firebase SDK 로드 실패';
+          status.className = 'footer__status--error';
+        }
+        if (loading) loading.classList.add('loading--hidden');
+      }
+
+      function startApp() {
+        loadScript('firebase-config.js?v=' + APP_VER)
+          .then(function () { return loadScript('script.js?v=' + APP_VER); })
+          .catch(function () {
+            showSdkError();
+          });
+      }
+
+      function tryCdn(index) {
+        if (index >= CDN_SETS.length) {
+          showSdkError();
+          return;
+        }
+        var urls = CDN_SETS[index];
+        loadScript(urls[0])
+          .then(function () { return loadScript(urls[1]); })
+          .then(function () {
+            if (typeof firebase === 'undefined') {
+              throw new Error('firebase is undefined');
+            }
+            startApp();
+          })
+          .catch(function () {
+            tryCdn(index + 1);
+          });
+      }
+
+      window.reloadQnaApp = function () {
+        window.location.reload();
+      };
+
+      tryCdn(0);
+    })();
+  </script>
 </body>
 </html>

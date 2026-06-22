@@ -1,32 +1,19 @@
-/* ===== Firebase (gna2-b327c) ===== */
-const firebaseConfig = {
-  apiKey: "AIzaSyAWJmtkdZgHzU4kgmfA8zrNokKyNd8ZckE",
-  authDomain: "gna2-b327c.firebaseapp.com",
-  databaseURL: "https://gna2-b327c-default-rtdb.firebaseio.com",
-  projectId: "gna2-b327c",
-  storageBucket: "gna2-b327c.firebasestorage.app",
-  messagingSenderId: "893348369523",
-  appId: "1:893348369523:web:6d3b8aa1257ddfa5c94606",
-  measurementId: "G-19DFX4XTFT"
-};
-
-let db;
+/* ===== Firebase — firebase-config.js 에서 초기화 ===== */
 let loadingTimeoutId = null;
 
 function initFirebase() {
-  if (typeof firebase === 'undefined') return false;
-  try {
-    if (!firebase.apps.length) {
-      firebase.initializeApp(firebaseConfig);
-    }
-    db = firebase.firestore();
-    // 일부 네트워크(학교·회사)에서 WebSocket 차단 시 연결 개선
-    db.settings({ experimentalForceLongPolling: true, merge: true });
-    return true;
-  } catch (e) {
-    console.error('Firebase 초기화 실패:', e);
-    return false;
+  if (typeof firebase === 'undefined') {
+    return { ok: false, reason: 'sdk' };
   }
+  if (!db && typeof initFirebaseApp === 'function') {
+    if (!initFirebaseApp()) {
+      return { ok: false, reason: 'init' };
+    }
+  }
+  if (!db) {
+    return { ok: false, reason: 'init' };
+  }
+  return { ok: true };
 }
 
 /* ===== Constants (Firestore 규칙과 동일한 값) ===== */
@@ -89,10 +76,21 @@ const firebaseStatus = document.getElementById('firebaseStatus');
 
 /* ===== Init ===== */
 function init() {
-  if (!initFirebase()) {
+  const fb = initFirebase();
+
+  if (!fb.ok) {
     showLoading(false);
     setFirebaseStatus('Firebase 연결 실패', false);
-    showErrorBanner('Firebase SDK를 불러오지 못했습니다. 인터넷 연결을 확인하고 페이지를 새로고침하세요.');
+    if (fb.reason === 'sdk') {
+      showErrorBanner(
+        'Firebase 라이브러리를 불러오지 못했습니다. ' +
+        '광고 차단기를 끄거나 Chrome 브라우저로 [다시 시도] 해주세요.'
+      );
+    } else {
+      showErrorBanner(
+        'Firebase 초기화에 실패했습니다. 페이지를 새로고침하거나 [다시 시도]를 눌러주세요.'
+      );
+    }
     return;
   }
 
@@ -101,10 +99,8 @@ function init() {
   bindEvents();
   bindCharCounters();
 
-  // 먼저 데이터 로드 (마이그레이션보다 우선)
   subscribeToQuestions();
 
-  // 이전 localStorage 데이터는 백그라운드에서 이전 (화면 멈춤 방지)
   migrateLocalStorageToFirestore().catch(error => {
     console.error('마이그레이션 실패:', error);
     showToast('이전 질문 업로드 실패: ' + getFirebaseErrorMessage(error));
@@ -350,6 +346,14 @@ async function loadQuestionsFallback() {
 }
 
 function retryConnection() {
+  if (typeof firebase === 'undefined' || !db) {
+    if (typeof window.reloadQnaApp === 'function') {
+      window.reloadQnaApp();
+    } else {
+      window.location.reload();
+    }
+    return;
+  }
   hideErrorBanner();
   subscribeToQuestions();
 }
