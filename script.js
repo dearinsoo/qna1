@@ -11,11 +11,22 @@ const firebaseConfig = {
 };
 
 let db;
-try {
-  firebase.initializeApp(firebaseConfig);
-  db = firebase.firestore();
-} catch (e) {
-  console.error('Firebase 초기화 실패:', e);
+let loadingTimeoutId = null;
+
+function initFirebase() {
+  if (typeof firebase === 'undefined') return false;
+  try {
+    if (!firebase.apps.length) {
+      firebase.initializeApp(firebaseConfig);
+    }
+    db = firebase.firestore();
+    // 일부 네트워크(학교·회사)에서 WebSocket 차단 시 연결 개선
+    db.settings({ experimentalForceLongPolling: true, merge: true });
+    return true;
+  } catch (e) {
+    console.error('Firebase 초기화 실패:', e);
+    return false;
+  }
 }
 
 /* ===== Constants (Firestore 규칙과 동일한 값) ===== */
@@ -77,11 +88,11 @@ const toast = document.getElementById('toast');
 const firebaseStatus = document.getElementById('firebaseStatus');
 
 /* ===== Init ===== */
-async function init() {
-  if (typeof firebase === 'undefined' || !db) {
+function init() {
+  if (!initFirebase()) {
     showLoading(false);
     setFirebaseStatus('Firebase 연결 실패', false);
-    showErrorBanner('Firebase SDK를 불러오지 못했습니다. 페이지를 새로고침하거나 잠시 후 다시 시도하세요.');
+    showErrorBanner('Firebase SDK를 불러오지 못했습니다. 인터넷 연결을 확인하고 페이지를 새로고침하세요.');
     return;
   }
 
@@ -90,15 +101,14 @@ async function init() {
   bindEvents();
   bindCharCounters();
 
-  try {
-    await migrateLocalStorageToFirestore();
-    subscribeToQuestions();
-  } catch (error) {
-    console.error('초기화 실패:', error);
-    showLoading(false);
-    setFirebaseStatus('✗ 클라우드 연결 실패', false);
-    showErrorBanner(getFirebaseErrorMessage(error));
-  }
+  // 먼저 데이터 로드 (마이그레이션보다 우선)
+  subscribeToQuestions();
+
+  // 이전 localStorage 데이터는 백그라운드에서 이전 (화면 멈춤 방지)
+  migrateLocalStorageToFirestore().catch(error => {
+    console.error('마이그레이션 실패:', error);
+    showToast('이전 질문 업로드 실패: ' + getFirebaseErrorMessage(error));
+  });
 }
 
 function setFirebaseStatus(message, isOk) {
@@ -249,44 +259,99 @@ async function migrateLocalStorageToFirestore() {
 }
 
 /* ===== Firebase: Real-time Listeners ===== */
+const LOADING_TIMEOUT_MS = 12000;
+
+function startLoadingTimeout() {
+  clearLoadingTimeout();
+  loadingTimeoutId = setTimeout(() => {
+    showLoading(false);
+    setFirebaseStatus('✗ 연결 시간 초과', false);
+    showErrorBanner(
+      'Firestore 연결 시간이 초과되었습니다. ' +
+      '① Firebase 콘솔(gna2-b327c)에서 Firestore Database가 생성되어 있는지 ' +
+      '② 규칙이 게시되어 있는지 확인한 뒤 [다시 시도]를 눌러주세요.'
+    );
+    loadQuestionsFallback();
+  }, LOADING_TIMEOUT_MS);
+}
+
+function clearLoadingTimeout() {
+  if (loadingTimeoutId) {
+    clearTimeout(loadingTimeoutId);
+    loadingTimeoutId = null;
+  }
+}
+
+function handleQuestionsSnapshot(snapshot) {
+  clearLoadingTimeout();
+  questions = snapshot.docs.map(doc => ({
+    id: doc.id,
+    ...doc.data(),
+    answers: []
+  }));
+  showLoading(false);
+  hideErrorBanner();
+  setFirebaseStatus(
+    `✓ 클라우드 연결됨 · 질문 ${questions.length}개 (모든 기기 실시간 공유)`,
+    true
+  );
+  renderList();
+
+  if (currentQuestionId && detailView.classList.contains('view--active')) {
+    const updated = questions.find(q => q.id === currentQuestionId);
+    if (updated) renderDetailHeader(updated);
+  }
+}
+
 function subscribeToQuestions() {
   showLoading(true);
   hideErrorBanner();
+  startLoadingTimeout();
 
   if (questionsUnsubscribe) {
     questionsUnsubscribe();
     questionsUnsubscribe = null;
   }
 
-  questionsUnsubscribe = db.collection(QUESTIONS_COLLECTION)
-    .onSnapshot(
-      snapshot => {
-        questions = snapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data(),
-          answers: []
-        }));
-        showLoading(false);
-        hideErrorBanner();
-        setFirebaseStatus(
-          `✓ 클라우드 연결됨 · 질문 ${questions.length}개 (모든 기기 실시간 공유)`,
-          true
-        );
-        renderList();
-
-        if (currentQuestionId && detailView.classList.contains('view--active')) {
-          const updated = questions.find(q => q.id === currentQuestionId);
-          if (updated) renderDetailHeader(updated);
+  try {
+    questionsUnsubscribe = db.collection(QUESTIONS_COLLECTION)
+      .onSnapshot(
+        snapshot => handleQuestionsSnapshot(snapshot),
+        error => {
+          console.error('질문 목록 로드 실패:', error);
+          clearLoadingTimeout();
+          showLoading(false);
+          setFirebaseStatus('✗ 클라우드 연결 실패', false);
+          showErrorBanner(getFirebaseErrorMessage(error));
+          showToast(getFirebaseErrorMessage(error));
+          loadQuestionsFallback();
         }
-      },
-      error => {
-        console.error('질문 목록 로드 실패:', error);
-        showLoading(false);
-        setFirebaseStatus('✗ 클라우드 연결 실패', false);
-        showErrorBanner(getFirebaseErrorMessage(error));
-        showToast(getFirebaseErrorMessage(error));
-      }
-    );
+      );
+  } catch (error) {
+    console.error('Firestore 구독 실패:', error);
+    clearLoadingTimeout();
+    showLoading(false);
+    showErrorBanner(getFirebaseErrorMessage(error));
+    loadQuestionsFallback();
+  }
+}
+
+async function loadQuestionsFallback() {
+  try {
+    const snapshot = await db.collection(QUESTIONS_COLLECTION).get();
+    handleQuestionsSnapshot(snapshot);
+  } catch (error) {
+    console.error('폴백 로드 실패:', error);
+    showLoading(false);
+    setFirebaseStatus('✗ 클라우드 연결 실패', false);
+    if (!errorBanner.hidden) return;
+    showErrorBanner(getFirebaseErrorMessage(error));
+  }
+}
+
+function retryConnection() {
+  hideErrorBanner();
+  subscribeToQuestions();
 }
 
 function subscribeToAnswers(questionId) {
@@ -674,6 +739,7 @@ function bindEvents() {
   document.getElementById('writeBackBtn').addEventListener('click', showList);
   document.getElementById('cancelWriteBtn').addEventListener('click', showList);
   document.getElementById('errorBannerClose').addEventListener('click', hideErrorBanner);
+  document.getElementById('retryBtn').addEventListener('click', retryConnection);
 
   document.getElementById('copyLinkBtn').addEventListener('click', () => {
     const url = document.getElementById('shareLink').href;
