@@ -1,6 +1,32 @@
-/* ===== Constants ===== */
-const STORAGE_KEY = 'qna_board_data';
+/* ===== Firebase (gna2-b327c) ===== */
+const firebaseConfig = {
+  apiKey: "AIzaSyAWJmtkdZgHzU4kgmfA8zrNokKyNd8ZckE",
+  authDomain: "gna2-b327c.firebaseapp.com",
+  databaseURL: "https://gna2-b327c-default-rtdb.firebaseio.com",
+  projectId: "gna2-b327c",
+  storageBucket: "gna2-b327c.firebasestorage.app",
+  messagingSenderId: "893348369523",
+  appId: "1:893348369523:web:6d3b8aa1257ddfa5c94606",
+  measurementId: "G-19DFX4XTFT"
+};
+
+let db;
+try {
+  firebase.initializeApp(firebaseConfig);
+  db = firebase.firestore();
+} catch (e) {
+  console.error('Firebase 초기화 실패:', e);
+}
+
+/* ===== Constants (Firestore 규칙과 동일한 값) ===== */
 const NICKNAME_KEY = 'qna_nickname';
+const QUESTIONS_COLLECTION = 'questions';
+
+const LIMITS = {
+  author: 20,
+  title: 100,
+  content: 2000
+};
 
 const SUBJECTS = [
   '국어', '수학', '영어', '과학', '사회',
@@ -19,11 +45,17 @@ const SUBJECT_COLORS = {
 /* ===== State ===== */
 let questions = [];
 let currentQuestionId = null;
+let currentAnswers = [];
+let questionsUnsubscribe = null;
+let answersUnsubscribe = null;
 
 /* ===== DOM Elements ===== */
 const listView = document.getElementById('listView');
 const detailView = document.getElementById('detailView');
 const writeView = document.getElementById('writeView');
+const loading = document.getElementById('loading');
+const errorBanner = document.getElementById('errorBanner');
+const errorBannerText = document.getElementById('errorBannerText');
 
 const questionList = document.getElementById('questionList');
 const emptyState = document.getElementById('emptyState');
@@ -41,14 +73,28 @@ const answerForm = document.getElementById('answerForm');
 const questionForm = document.getElementById('questionForm');
 const questionSubject = document.getElementById('questionSubject');
 const toast = document.getElementById('toast');
+const firebaseStatus = document.getElementById('firebaseStatus');
 
 /* ===== Init ===== */
 function init() {
-  loadData();
+  if (typeof firebase === 'undefined' || !db) {
+    showLoading(false);
+    setFirebaseStatus('Firebase 연결 실패', false);
+    showErrorBanner('Firebase SDK를 불러오지 못했습니다. 페이지를 새로고침하거나 잠시 후 다시 시도하세요.');
+    return;
+  }
+
   populateSubjectOptions();
   restoreNickname();
   bindEvents();
-  renderList();
+  bindCharCounters();
+  subscribeToQuestions();
+}
+
+function setFirebaseStatus(message, isOk) {
+  if (!firebaseStatus) return;
+  firebaseStatus.textContent = message;
+  firebaseStatus.className = isOk ? 'footer__status--ok' : 'footer__status--error';
 }
 
 function populateSubjectOptions() {
@@ -81,22 +127,137 @@ function saveNickname(name) {
   localStorage.setItem(NICKNAME_KEY, name);
 }
 
-/* ===== Data ===== */
-function loadData() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    questions = raw ? JSON.parse(raw) : [];
-  } catch {
-    questions = [];
+/* ===== Validation (Firestore 규칙과 일치) ===== */
+function validateAuthor(author) {
+  if (!author) return '닉네임을 입력해 주세요.';
+  if (author.length > LIMITS.author) return `닉네임은 ${LIMITS.author}자 이하여야 합니다.`;
+  return null;
+}
+
+function validateTitle(title) {
+  if (!title) return '제목을 입력해 주세요.';
+  if (title.length > LIMITS.title) return `제목은 ${LIMITS.title}자 이하여야 합니다.`;
+  return null;
+}
+
+function validateContent(content) {
+  if (!content) return '내용을 입력해 주세요.';
+  if (content.length > LIMITS.content) return `내용은 ${LIMITS.content.toLocaleString()}자 이하여야 합니다.`;
+  return null;
+}
+
+function validateSubject(subject) {
+  if (!SUBJECTS.includes(subject)) return '올바른 교과목을 선택해 주세요.';
+  return null;
+}
+
+function setFieldError(input, message) {
+  clearFieldError(input);
+  if (!message) return;
+
+  input.classList.add(input.tagName === 'SELECT' ? 'select--error' : `${input.tagName.toLowerCase()}--error`);
+  const err = document.createElement('p');
+  err.className = 'field-error';
+  err.textContent = message;
+  err.dataset.fieldError = input.id;
+  input.parentElement.appendChild(err);
+}
+
+function clearFieldError(input) {
+  input.classList.remove('input--error', 'textarea--error', 'select--error');
+  const err = input.parentElement.querySelector(`[data-field-error="${input.id}"]`);
+  if (err) err.remove();
+}
+
+function clearFormErrors(form) {
+  form.querySelectorAll('.input, .textarea, .select').forEach(clearFieldError);
+}
+
+function bindCharCounters() {
+  setupCharCounter('questionContent', 'questionContentHint', LIMITS.content);
+  setupCharCounter('answerContent', 'answerContentHint', LIMITS.content);
+}
+
+function setupCharCounter(inputId, hintId, max) {
+  const input = document.getElementById(inputId);
+  const hint = document.getElementById(hintId);
+  if (!input || !hint) return;
+
+  const update = () => {
+    const len = input.value.length;
+    hint.textContent = `${len.toLocaleString()} / ${max.toLocaleString()}자`;
+    hint.classList.toggle('field-hint--warn', len > max * 0.9);
+  };
+
+  input.addEventListener('input', update);
+  update();
+}
+
+/* ===== Firebase: Real-time Listeners ===== */
+function subscribeToQuestions() {
+  showLoading(true);
+  hideErrorBanner();
+
+  questionsUnsubscribe = db.collection(QUESTIONS_COLLECTION)
+    .orderBy('createdAt', 'desc')
+    .onSnapshot(
+      snapshot => {
+        questions = snapshot.docs.map(doc => ({
+          id: doc.id,
+          ...doc.data(),
+          answers: []
+        }));
+        showLoading(false);
+        hideErrorBanner();
+        setFirebaseStatus('✓ Firebase Firestore 연결됨', true);
+        renderList();
+
+        if (currentQuestionId && detailView.classList.contains('view--active')) {
+          const updated = questions.find(q => q.id === currentQuestionId);
+          if (updated) renderDetailHeader(updated);
+        }
+      },
+      error => {
+        console.error('질문 목록 로드 실패:', error);
+        showLoading(false);
+        setFirebaseStatus('✗ Firebase 연결 실패', false);
+        showErrorBanner(getFirebaseErrorMessage(error));
+        showToast(getFirebaseErrorMessage(error));
+      }
+    );
+}
+
+function subscribeToAnswers(questionId) {
+  if (answersUnsubscribe) {
+    answersUnsubscribe();
+    answersUnsubscribe = null;
   }
+
+  answersUnsubscribe = db.collection(QUESTIONS_COLLECTION)
+    .doc(questionId)
+    .collection('answers')
+    .orderBy('createdAt', 'asc')
+    .onSnapshot(
+      snapshot => {
+        currentAnswers = snapshot.docs.map(doc => ({
+          id: doc.id,
+          ...doc.data()
+        }));
+        renderAnswers();
+      },
+      error => {
+        console.error('답변 로드 실패:', error);
+        showToast(getFirebaseErrorMessage(error));
+      }
+    );
 }
 
-function saveData() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(questions));
-}
-
-function generateId() {
-  return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+function unsubscribeAnswers() {
+  if (answersUnsubscribe) {
+    answersUnsubscribe();
+    answersUnsubscribe = null;
+  }
+  currentAnswers = [];
 }
 
 /* ===== Navigation ===== */
@@ -111,6 +272,7 @@ function showView(view) {
 
 function showList() {
   currentQuestionId = null;
+  unsubscribeAnswers();
   showView(listView);
   renderList();
 }
@@ -119,11 +281,14 @@ function showDetail(id) {
   currentQuestionId = id;
   showView(detailView);
   renderDetail(id);
+  subscribeToAnswers(id);
 }
 
 function showWrite() {
   questionForm.reset();
+  clearFormErrors(questionForm);
   restoreNickname();
+  bindCharCounters();
   showView(writeView);
 }
 
@@ -134,28 +299,24 @@ function renderList() {
   if (filtered.length === 0) {
     questionList.innerHTML = '';
     emptyState.hidden = questions.length > 0;
-    statsBar.textContent = questions.length > 0
-      ? '검색 결과가 없습니다.'
-      : '';
+    statsBar.textContent = questions.length > 0 ? '검색 결과가 없습니다.' : '';
     return;
   }
 
   emptyState.hidden = true;
-  const totalAnswers = filtered.reduce((sum, q) => sum + q.answers.length, 0);
+  const totalAnswers = filtered.reduce((sum, q) => sum + (q.answerCount || 0), 0);
   statsBar.textContent = `총 ${filtered.length}개 질문 · ${totalAnswers}개 답변`;
 
   questionList.innerHTML = filtered.map(q => `
     <li>
       <article class="question-card" data-id="${q.id}" tabindex="0" role="button" aria-label="${escapeHtml(q.title)}">
-        <div class="question-card__top">
-          ${subjectBadge(q.subject)}
-        </div>
+        <div class="question-card__top">${subjectBadge(q.subject)}</div>
         <h3 class="question-card__title">${escapeHtml(q.title)}</h3>
         <p class="question-card__preview">${escapeHtml(q.content)}</p>
         <div class="question-card__meta">
           <span>${escapeHtml(q.author)}</span>
           <span>${formatDate(q.createdAt)}</span>
-          ${answerBadge(q.answers.length)}
+          ${answerBadge(q.answerCount || 0)}
         </div>
       </article>
     </li>
@@ -179,9 +340,7 @@ function getFilteredQuestions() {
 
   let result = [...questions];
 
-  if (subject) {
-    result = result.filter(q => q.subject === subject);
-  }
+  if (subject) result = result.filter(q => q.subject === subject);
 
   if (query) {
     result = result.filter(q =>
@@ -193,13 +352,16 @@ function getFilteredQuestions() {
 
   switch (sort) {
     case 'oldest':
-      result.sort((a, b) => a.createdAt - b.createdAt);
+      result.sort((a, b) => toMillis(a.createdAt) - toMillis(b.createdAt));
       break;
     case 'mostAnswers':
-      result.sort((a, b) => b.answers.length - a.answers.length || b.createdAt - a.createdAt);
+      result.sort((a, b) =>
+        (b.answerCount || 0) - (a.answerCount || 0) ||
+        toMillis(b.createdAt) - toMillis(a.createdAt)
+      );
       break;
     default:
-      result.sort((a, b) => b.createdAt - a.createdAt);
+      result.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
   }
 
   return result;
@@ -214,10 +376,17 @@ function renderDetail(id) {
     return;
   }
 
+  renderDetailHeader(q);
+  renderAnswers();
+  answerForm.reset();
+  clearFormErrors(answerForm);
+  restoreNickname();
+  bindCharCounters();
+}
+
+function renderDetailHeader(q) {
   questionDetail.innerHTML = `
-    <div class="question-detail__top">
-      ${subjectBadge(q.subject)}
-    </div>
+    <div class="question-detail__top">${subjectBadge(q.subject)}</div>
     <h2 class="question-detail__title">${escapeHtml(q.title)}</h2>
     <div class="question-detail__content">${escapeHtml(q.content)}</div>
     <div class="question-detail__meta">
@@ -231,76 +400,154 @@ function renderDetail(id) {
 
   document.getElementById('deleteQuestionBtn').addEventListener('click', () => {
     if (confirm('이 질문과 모든 답변을 삭제할까요?')) {
-      deleteQuestion(id);
+      deleteQuestion(q.id);
     }
   });
+}
 
-  answerCount.textContent = q.answers.length;
-  noAnswers.hidden = q.answers.length > 0;
+function renderAnswers() {
+  const count = currentAnswers.length;
+  answerCount.textContent = count;
+  noAnswers.hidden = count > 0;
 
-  if (q.answers.length === 0) {
+  if (count === 0) {
     answerList.innerHTML = '';
-  } else {
-    const sorted = [...q.answers].sort((a, b) => a.createdAt - b.createdAt);
-    answerList.innerHTML = sorted.map(a => `
-      <li>
-        <article class="answer-card">
-          <div class="answer-card__header">
-            <span class="answer-card__author">${escapeHtml(a.author)}</span>
-            <span class="answer-card__date">${formatDate(a.createdAt)}</span>
-          </div>
-          <div class="answer-card__content">${escapeHtml(a.content)}</div>
-        </article>
-      </li>
-    `).join('');
+    return;
   }
 
-  answerForm.reset();
-  restoreNickname();
+  answerList.innerHTML = currentAnswers.map(a => `
+    <li>
+      <article class="answer-card">
+        <div class="answer-card__header">
+          <span class="answer-card__author">${escapeHtml(a.author)}</span>
+          <span class="answer-card__date">${formatDate(a.createdAt)}</span>
+        </div>
+        <div class="answer-card__content">${escapeHtml(a.content)}</div>
+      </article>
+    </li>
+  `).join('');
 }
 
-/* ===== CRUD ===== */
-function addQuestion(data) {
-  const question = {
-    id: generateId(),
-    subject: data.subject,
-    author: data.author,
-    title: data.title,
-    content: data.content,
-    createdAt: Date.now(),
-    answers: []
-  };
-  questions.unshift(question);
-  saveData();
-  saveNickname(data.author);
-  showToast('질문이 등록되었습니다!');
-  showDetail(question.id);
+/* ===== CRUD (Firebase) ===== */
+async function addQuestion(data) {
+  clearFormErrors(questionForm);
+
+  const authorErr = validateAuthor(data.author);
+  const titleErr = validateTitle(data.title);
+  const contentErr = validateContent(data.content);
+  const subjectErr = validateSubject(data.subject);
+
+  if (authorErr) setFieldError(document.getElementById('questionAuthor'), authorErr);
+  if (titleErr) setFieldError(document.getElementById('questionTitle'), titleErr);
+  if (contentErr) setFieldError(document.getElementById('questionContent'), contentErr);
+  if (subjectErr) setFieldError(questionSubject, subjectErr);
+  if (authorErr || titleErr || contentErr || subjectErr) return;
+
+  const submitBtn = questionForm.querySelector('button[type="submit"]');
+  submitBtn.disabled = true;
+
+  try {
+    const docRef = await db.collection(QUESTIONS_COLLECTION).add({
+      subject: data.subject,
+      author: data.author,
+      title: data.title,
+      content: data.content,
+      createdAt: Date.now(),
+      answerCount: 0
+    });
+
+    saveNickname(data.author);
+    showToast('질문이 등록되었습니다!');
+    showDetail(docRef.id);
+  } catch (error) {
+    console.error('질문 등록 실패:', error);
+    const msg = getFirebaseErrorMessage(error);
+    showToast(msg);
+    if (error.code === 'permission-denied') showErrorBanner(msg);
+  } finally {
+    submitBtn.disabled = false;
+  }
 }
 
-function deleteQuestion(id) {
-  questions = questions.filter(q => q.id !== id);
-  saveData();
-  showToast('질문이 삭제되었습니다.');
-  showList();
+async function deleteQuestion(id) {
+  try {
+    const answersSnapshot = await db.collection(QUESTIONS_COLLECTION)
+      .doc(id)
+      .collection('answers')
+      .get();
+
+    const batch = db.batch();
+    answersSnapshot.docs.forEach(doc => batch.delete(doc.ref));
+    batch.delete(db.collection(QUESTIONS_COLLECTION).doc(id));
+    await batch.commit();
+
+    showToast('질문이 삭제되었습니다.');
+    showList();
+  } catch (error) {
+    console.error('질문 삭제 실패:', error);
+    showToast(getFirebaseErrorMessage(error));
+  }
 }
 
-function addAnswer(questionId, data) {
-  const q = questions.find(item => item.id === questionId);
-  if (!q) return;
+async function addAnswer(questionId, data) {
+  clearFormErrors(answerForm);
 
-  q.answers.push({
-    id: generateId(),
-    author: data.author,
-    content: data.content,
-    createdAt: Date.now()
-  });
-  saveData();
-  saveNickname(data.author);
-  showToast('답변이 등록되었습니다!');
-  renderDetail(questionId);
+  const authorErr = validateAuthor(data.author);
+  const contentErr = validateContent(data.content);
+  if (authorErr) setFieldError(document.getElementById('answerAuthor'), authorErr);
+  if (contentErr) setFieldError(document.getElementById('answerContent'), contentErr);
+  if (authorErr || contentErr) return;
+
+  const submitBtn = answerForm.querySelector('button[type="submit"]');
+  submitBtn.disabled = true;
+
+  try {
+    const questionRef = db.collection(QUESTIONS_COLLECTION).doc(questionId);
+
+    await questionRef.collection('answers').add({
+      author: data.author,
+      content: data.content,
+      createdAt: Date.now()
+    });
+
+    await questionRef.update({
+      answerCount: firebase.firestore.FieldValue.increment(1)
+    });
+
+    saveNickname(data.author);
+    showToast('답변이 등록되었습니다!');
+    answerForm.reset();
+    restoreNickname();
+    bindCharCounters();
+  } catch (error) {
+    console.error('답변 등록 실패:', error);
+    showToast(getFirebaseErrorMessage(error));
+  } finally {
+    submitBtn.disabled = false;
+  }
 }
 
 /* ===== Helpers ===== */
+function toMillis(value) {
+  if (!value) return 0;
+  if (typeof value === 'number') return value;
+  if (value.toDate) return value.toDate().getTime();
+  return 0;
+}
+
+function getFirebaseErrorMessage(error) {
+  switch (error.code) {
+    case 'permission-denied':
+      return 'Firestore 권한이 없습니다. Firebase 콘솔 → Firestore → 규칙 탭에서 firestore.rules 내용을 게시했는지 확인하세요.';
+    case 'unavailable':
+      return 'Firebase 서버에 연결할 수 없습니다. 인터넷 연결을 확인하세요.';
+    case 'failed-precondition':
+      return 'Firestore 인덱스가 필요합니다. 브라우저 콘솔(F12)의 링크를 클릭해 인덱스를 생성하세요.';
+    default:
+      return error.message || '알 수 없는 오류가 발생했습니다.';
+  }
+}
+
 function subjectBadge(subject) {
   const color = SUBJECT_COLORS[subject] || '#6b7280';
   return `<span class="subject-badge" style="background:${color}18;color:${color}">${escapeHtml(subject)}</span>`;
@@ -314,7 +561,10 @@ function answerBadge(count) {
 }
 
 function formatDate(timestamp) {
-  const d = new Date(timestamp);
+  const ms = toMillis(timestamp);
+  if (!ms) return '';
+
+  const d = new Date(ms);
   const now = new Date();
   const diff = now - d;
 
@@ -332,12 +582,26 @@ function escapeHtml(str) {
   return div.innerHTML;
 }
 
+function showLoading(show) {
+  loading.classList.toggle('loading--hidden', !show);
+  loading.setAttribute('aria-busy', show ? 'true' : 'false');
+}
+
+function showErrorBanner(message) {
+  errorBannerText.textContent = message;
+  errorBanner.hidden = false;
+}
+
+function hideErrorBanner() {
+  errorBanner.hidden = true;
+}
+
 let toastTimer;
 function showToast(message) {
   toast.textContent = message;
   toast.classList.add('toast--show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toast.classList.remove('toast--show'), 2500);
+  toastTimer = setTimeout(() => toast.classList.remove('toast--show'), 3000);
 }
 
 /* ===== Events ===== */
@@ -347,6 +611,16 @@ function bindEvents() {
   document.getElementById('backBtn').addEventListener('click', showList);
   document.getElementById('writeBackBtn').addEventListener('click', showList);
   document.getElementById('cancelWriteBtn').addEventListener('click', showList);
+  document.getElementById('errorBannerClose').addEventListener('click', hideErrorBanner);
+
+  document.getElementById('copyLinkBtn').addEventListener('click', () => {
+    const url = document.getElementById('shareLink').href;
+    navigator.clipboard.writeText(url).then(() => {
+      showToast('주소가 복사되었습니다! 다른 사람에게 공유하세요.');
+    }).catch(() => {
+      showToast(url);
+    });
+  });
 
   searchInput.addEventListener('input', renderList);
   subjectFilter.addEventListener('change', renderList);
@@ -354,24 +628,20 @@ function bindEvents() {
 
   questionForm.addEventListener('submit', e => {
     e.preventDefault();
-    const author = document.getElementById('questionAuthor').value.trim();
-    const title = document.getElementById('questionTitle').value.trim();
-    const content = document.getElementById('questionContent').value.trim();
-    const subject = questionSubject.value;
-
-    if (!author || !title || !content || !subject) return;
-
-    addQuestion({ subject, author, title, content });
+    addQuestion({
+      subject: questionSubject.value,
+      author: document.getElementById('questionAuthor').value.trim(),
+      title: document.getElementById('questionTitle').value.trim(),
+      content: document.getElementById('questionContent').value.trim()
+    });
   });
 
   answerForm.addEventListener('submit', e => {
     e.preventDefault();
-    const author = document.getElementById('answerAuthor').value.trim();
-    const content = document.getElementById('answerContent').value.trim();
-
-    if (!author || !content || !currentQuestionId) return;
-
-    addAnswer(currentQuestionId, { author, content });
+    addAnswer(currentQuestionId, {
+      author: document.getElementById('answerAuthor').value.trim(),
+      content: document.getElementById('answerContent').value.trim()
+    });
   });
 }
 

@@ -25,6 +25,11 @@
     </header>
 
     <main class="main">
+      <div class="error-banner" id="errorBanner" role="alert" hidden>
+        <p class="error-banner__text" id="errorBannerText"></p>
+        <button type="button" class="error-banner__close" id="errorBannerClose" aria-label="오류 메시지 닫기">✕</button>
+      </div>
+
       <!-- 질문 목록 화면 -->
       <section class="view view--active" id="listView" aria-label="질문 목록">
         <div class="toolbar">
@@ -83,7 +88,8 @@
           </div>
           <div class="form-row">
             <label class="label" for="answerContent">답변 내용</label>
-            <textarea id="answerContent" class="textarea" rows="5" placeholder="도움이 되는 답변을 작성해 주세요" required></textarea>
+            <textarea id="answerContent" class="textarea" rows="5" placeholder="도움이 되는 답변을 작성해 주세요" maxlength="2000" required></textarea>
+            <p class="field-hint" id="answerContentHint">최대 2,000자</p>
           </div>
           <button type="submit" class="btn btn--primary">답변 등록</button>
         </form>
@@ -113,7 +119,8 @@
 
           <div class="form-row">
             <label class="label" for="questionContent">질문 내용</label>
-            <textarea id="questionContent" class="textarea" rows="8" placeholder="궁금한 내용을 자세히 적어주세요" required></textarea>
+            <textarea id="questionContent" class="textarea" rows="8" placeholder="궁금한 내용을 자세히 적어주세요" maxlength="2000" required></textarea>
+            <p class="field-hint" id="questionContentHint">최대 2,000자</p>
           </div>
 
           <div class="form-actions">
@@ -125,12 +132,26 @@
     </main>
 
     <footer class="footer">
-      <p>데이터는 브라우저에 저장됩니다. 새로고침해도 유지됩니다.</p>
+      <p class="footer__share">
+        공유 주소:
+        <a href="https://dearinsoo.github.io/qna1/" class="footer__link" id="shareLink">dearinsoo.github.io/qna1</a>
+        <button type="button" class="btn-copy" id="copyLinkBtn" title="주소 복사">복사</button>
+      </p>
+      <p id="firebaseStatus">Firebase Firestore 연결 중...</p>
+      <p class="footer__sub">어떤 컴퓨터·휴대폰에서도 같은 질문과 답변을 볼 수 있습니다.</p>
     </footer>
+  </div>
+
+  <div class="loading" id="loading" aria-live="polite" aria-busy="true">
+    <div class="loading__spinner" aria-hidden="true"></div>
+    <p class="loading__text">데이터를 불러오는 중...</p>
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+  <!-- Firebase SDK (Compat 버전 — 빌드 도구 없이 사용) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
   <script src="script.js"></script>
 </body>
 </html>
